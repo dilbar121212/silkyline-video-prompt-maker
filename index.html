@@ -803,12 +803,12 @@
         $("heroSection").classList.remove("hidden");
       });
 
-      /* Smart Voice Corrector */
+      /* Smart Voice Corrector (Fixed: 'from' word is safe now) */
       function cleanSpokenText(txt) {
         return txt
           .replace(/\bpromo\s+nahin\s+(?:from\s+)*p\s*r\s*o\s*m\s*p\s*t\b/gi, "prompt")
           .replace(/\bp\s+r\s+o\s+m\s+p\s+t\b/gi, "prompt")
-          .replace(/\b(?:from|prom|prampt|parompt)\b/gi, "prompt")
+          .replace(/\b(?:prom|prampt|parompt)\b/gi, "prompt")
           .replace(/\b(?:ellenship|elenship|alien\s*ship)\b/gi, "alien spaceship")
           .replace(/\b(?:vivo\s*3|veo\s*three|vio\s*3)\b/gi, "Veo 3")
           .replace(/\b(?:seen|sin|sins)\b/gi, "scene")
@@ -901,12 +901,12 @@
 
         const sys = [
           "You are an elite Hollywood & AI Video Prompt Director for Google Veo 3, Kling, and Runway.",
-          `The user gives a story idea or voice command (in Urdu, Roman Urdu, Hindi, or English): "${idea}"`,
-          `Expand it into EXACTLY ${count} vivid, cinematic, chronological visual scene descriptions in rich, descriptive English.`,
+          `The user gives a story idea or script (in Urdu, Roman Urdu, Hindi, or English): "${idea}"`,
+          `Break and expand this story into EXACTLY ${count} sequential, distinct visual scenes in rich, descriptive English (Scene 1 = beginning, middle scenes = progression, Scene ${count} = ending).`,
           chars ? `Maintain identical character appearance in every scene: ${chars}` : "",
           `Visual Style: ${STYLES[styleKey]}. Mood: ${MOODS[moodKey] || "cinematic"}.`,
           dlgMode !== "none" ? `Include natural short spoken dialogue inside double quotes ("...") in ${dlgLang}.` : "Pure visual storytelling, no spoken dialogue.",
-          `STRICT FORMAT RULE: Output ONLY ${count} numbered line(s) (1. to ${count}.). Each line must describe subject, action, setting, lighting, texture, and motion in 35-50 words. No intro, no markdown, no JSON.`
+          `STRICT FORMAT RULE: Output ONLY ${count} numbered line(s) (1. to ${count}.). Each line must describe a DIFFERENT moment of the story with subject, action, setting, lighting, and motion in 35-50 words. Do NOT repeat the whole story in each line. No intro, no markdown, no JSON.`
         ].filter(Boolean).join("\n");
 
         if (geminiKey) {
@@ -916,7 +916,7 @@
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 contents: [{ parts: [{ text: sys }] }],
-                generationConfig: { temperature: 0.75, maxOutputTokens: 1800 }
+                generationConfig: { temperature: 0.75, maxOutputTokens: 2500 }
               })
             });
             const data = await res.json();
@@ -961,25 +961,61 @@
           } catch (e) {}
         }
 
-        const shortPrompt = `Write ${count} numbered cinematic video scene description(s) in English for this idea: ${idea}. Style: ${styleKey}. Only output numbered lines 1 to ${count}.`;
+        /* Free AI Endpoints (Keyless legacy + Pollen fallback) */
         const polliKey = $("polliKeyInput").value.trim();
-        const res = await fetch(`https://gen.pollinations.ai/text/${encodeURIComponent(shortPrompt)}?model=openai&seed=${Math.floor(Math.random()*9999)}`, polliKey ? { headers: { "Authorization": "Bearer " + polliKey } } : {});
-        const txt = await res.text();
-        return { beats: parseCleanLines(txt).slice(0, count), engine: "Free AI" };
+        const freeEndpoints = [
+          {
+            url: `https://text.pollinations.ai/${encodeURIComponent(sys)}?model=openai&seed=${Math.floor(Math.random() * 9999)}`,
+            opts: {}
+          }
+        ];
+        if (polliKey) {
+          freeEndpoints.unshift({
+            url: `https://gen.pollinations.ai/text/${encodeURIComponent(sys)}?model=openai&seed=${Math.floor(Math.random() * 9999)}`,
+            opts: { headers: { "Authorization": "Bearer " + polliKey } }
+          });
+        }
+
+        for (const ep of freeEndpoints) {
+          try {
+            const res = await fetch(ep.url, ep.opts);
+            if (res.ok) {
+              const txt = await res.text();
+              const parsed = parseCleanLines(txt);
+              if (parsed.length >= Math.min(2, count)) {
+                return { beats: parsed.slice(0, count), engine: "Free AI" };
+              }
+            }
+          } catch (e) {}
+        }
+
+        return { beats: [], engine: "Smart Offline Split" };
       }
 
+      /* Smart Offline Fallback: Splits story into separate scene beats instead of repeating full text */
       function buildLocalScenes(idea, count) {
-        const cleanIdea = idea.replace(/[.!?।]+$/, "").trim();
-        const templates = [
-          `Wide establishing shot introducing ${cleanIdea}, bathed in dramatic cinematic lighting with rich depth, atmospheric haze, and fine detail.`,
-          `Medium shot focusing on the main subject as ${cleanIdea} unfolds with expressive motion, realistic physics, and natural energy.`,
-          `Dynamic tracking shot capturing the central action of ${cleanIdea}, vivid colors, crisp textures, and smooth cinematic movement.`,
-          `Close-up emotional reaction shot highlighting intense expressions and intricate details during ${cleanIdea}.`,
-          `Dramatic low-angle climactic shot showcasing the peak action of ${cleanIdea} with volumetric light rays.`,
-          `Final cinematic closing shot bringing ${cleanIdea} to a memorable visual conclusion.`
+        const rawSentences = idea
+          .split(/(?<=[.!?۔])\s+/)
+          .map(s => s.replace(/[.!?۔]+$/, "").trim())
+          .filter(s => s.length > 4);
+
+        const parts = rawSentences.length ? rawSentences : [idea.trim()];
+        const shotTypes = [
+          "Wide establishing shot showing",
+          "Medium cinematic shot focusing on",
+          "Dynamic tracking shot capturing",
+          "Detailed close-up shot highlighting",
+          "Dramatic low-angle shot revealing",
+          "Atmospheric closing shot showing"
         ];
+
         const out = [];
-        for (let i = 0; i < count; i++) out.push(templates[i % templates.length]);
+        for (let i = 0; i < count; i++) {
+          const partIndex = Math.min(parts.length - 1, Math.floor((i / count) * parts.length));
+          const beatText = parts[partIndex];
+          const shot = shotTypes[i % shotTypes.length];
+          out.push(`${shot} ${beatText}, bathed in dramatic cinematic lighting, rich atmospheric depth, and natural motion.`);
+        }
         return out;
       }
 
